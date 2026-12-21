@@ -142,11 +142,16 @@ function fromLinear(lin, alpha) {
  * Returns null for keywords that are not colours (currentcolor, inherit, var(...)) or unsupported spaces.
  */
 export function parseColor(input) {
+  const c = readColor(input);
+  return c && [c.r, c.g, c.b, c.alpha].every(Number.isFinite) ? c : null;
+}
+
+function readColor(input) {
   if (input === undefined || input === null) return null;
   const s = String(input).trim().toLowerCase();
   if (!s) return null;
   if (s === 'transparent') return { r: 0, g: 0, b: 0, alpha: 0, inGamut: true };
-  if (NAMED[s]) return parseColor(`#${NAMED[s]}`);
+  if (NAMED[s]) return readColor(`#${NAMED[s]}`);
   if (s.startsWith('#')) {
     const h = s.slice(1);
     if (!/^[0-9a-f]+$/.test(h)) return null;
@@ -175,7 +180,6 @@ export function parseColor(input) {
   try {
     if (fn === 'rgb' || fn === 'rgba') {
       const [r, g, b] = parts.map((p) => (p.endsWith('%') ? num(p) : num(p) / 255));
-      if (![r, g, b].every(Number.isFinite)) return null;
       return { r: clamp01(r), g: clamp01(g), b: clamp01(b), alpha: A, inGamut: true };
     }
     if (fn === 'hsl' || fn === 'hsla') {
@@ -214,7 +218,6 @@ export function parseColor(input) {
       const vals = parts.slice(1, 4).map((p) => num(p));
       if (space === 'srgb') return { r: clamp01(vals[0]), g: clamp01(vals[1]), b: clamp01(vals[2]), alpha: A, inGamut: true };
       if (space === 'srgb-linear') return fromLinear(vals, A);
-      if (!vals.every(Number.isFinite)) return null;
       if (space === 'display-p3') {
         const lin = vals.map(srgbToLinear);
         return fromLinear(mul3(XYZD65_TO_LIN_SRGB, mul3(LIN_P3_TO_XYZD65, lin)), A);

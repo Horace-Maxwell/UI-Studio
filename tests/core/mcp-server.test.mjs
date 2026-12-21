@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, INSTRUCTIONS, PROTOCOL_VERSIONS } from '../../mcp-server/lib/app.mjs';
 import { TOOLS, VERSION, callTool, toolDescriptors } from '../../mcp-server/lib/tools.mjs';
+import { scanSource } from '../../mcp-server/lib/scan.mjs';
 import { validate } from '../../mcp-server/lib/validate.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -92,7 +93,8 @@ test('the results are the knowledge and measurements themselves', async () => {
   const phrase = (await call('search_design_laws', { query: 'Pay now button size placement mobile checkout' })).structuredContent;
   assert.ok(phrase.total > 0 && phrase.note, 'a natural phrase no entry holds in full still returns the closest entries, with a note');
   assert.equal(phrase.results[0].id, 'rule-target-size', 'the entry holding the rarest words ranks first');
-  const exact = (await call('search_design_laws', { query: 'target size' })).structuredContent;
+  assert.ok(phrase.results.some((r) => r.id === 'law-fitts'), 'the review case expects both Fitts and the minimum target size');
+  const exact = (await call('search_design_laws', { query: 'consistency' })).structuredContent;
   assert.ok(exact.total > 0 && !exact.note, 'an all-words match carries no note');
   const laws = (await call('search_design_laws', { query: 'target size' })).structuredContent;
   assert.ok(laws.results.some((r) => r.id === 'rule-target-size'));
@@ -120,6 +122,77 @@ test('the results are the knowledge and measurements themselves', async () => {
   assert.ok(scan.hits.some((h) => h.rule === 'WCAG-1.1.1'));
   assert.ok(scan.hits.some((h) => h.rule === 'SLP-14'));
   assert.match(scan.not_checked, /nothing is rendered|renders nothing|rendered/);
+});
+
+test('questions phrased naturally find their entry', async () => {
+  const top = async (tool, query, n = 3) => (await call(tool, { query })).structuredContent.results.slice(0, n).map((r) => r.id);
+  for (const [query, id] of [
+    ['too many options in a menu', 'law-hick'], ['why users ignore banners', 'law-banner-blindness'], ['colour blind users', 'rule-colour-not-sole-cue'],
+    ['loading spinner wait time', 'law-response-time-limits'], ['how much spacing between groups', 'gestalt-proximity'], ['button size placement', 'law-fitts'], ['Fitts\u2019s law', 'law-fitts'],
+  ]) assert.ok((await top('search_design_laws', query)).includes(id), `${query} -> ${id}`);
+  for (const [query, id] of [
+    ['free icon set for React', 'react-icons'], ['React component library with accessible dialogs', 'react-aria'], ['open source illustrations', 'undraw'], ['drag and drop', 'dnd-kit'], ['font pairing', 'fontpair'],
+  ]) assert.ok((await top('search_ui_resources', query)).includes(id), `${query} -> ${id}`);
+  const vue = (await call('search_ui_resources', { query: 'Vue date picker' })).structuredContent.results;
+  assert.ok(vue.length && !vue.slice(0, 3).some((r) => r.stack.includes('React') && !r.stack.some((s) => /vue/i.test(s))), 'a React-only picker does not lead an answer about Vue');
+  for (const tool of ['search_design_laws', 'search_ui_resources']) assert.equal((await call(tool, { query: 'qwertyzz' })).structuredContent.total, 0, `${tool} finds nothing for a made-up word`);
+  for (const law of ["Hick's law", 'Hicks law', 'Hick\u2019s Law', 'law-hick']) assert.equal((await call('get_design_law', { law })).structuredContent.law.id, 'law-hick', law);
+  for (const [system, id] of [['HIG', 'apple-hig'], ['Material You', 'material3'], ['GOV.UK', 'govuk-design-system']]) assert.equal((await call('get_design_system', { system })).structuredContent.system.id, id, system);
+  assert.match((await call('get_design_law', { law: 'thumb zone' })).content[0].text, /law-fitts/, 'a name the catalogue lacks points to the closest entry');
+  assert.equal((await call('check_color_contrast', { foreground: '767676', background: 'fff' })).structuredContent.ratio, 4.54, 'hex without its #');
+});
+
+test('a name that could mean several entries returns none of them', async () => {
+  const law = async (q) => (await call('get_design_law', { law: q })).structuredContent?.law.id;
+  const system = async (q) => (await call('get_design_system', { system: q })).structuredContent?.system.id;
+  for (const q of ['closure', 'mode', 'rule of 7', 'less is more', "Nielsen's heuristics", 'law', 'a', '-', "'"]) assert.equal(await law(q), undefined, q);
+  for (const q of ['td', 'Next', 'design system', 'a', '.', "'"]) assert.equal(await system(q), undefined, q);
+  for (const [q, id] of [['60/30/10 rule', 'rule-60-30-10'], ['80/20', 'law-pareto'], ['ISO', 'set-iso-9241-110'], ['peak end', 'law-peak-end']]) assert.equal(await law(q), id, q);
+  for (const [q, id] of [['GDS', 'govuk-design-system'], ['GOV.UK Design System (GDS)', 'govuk-design-system'], ['US government', 'uswds'], ['Fluent Design System', 'fluent2']]) assert.equal(await system(q), id, q);
+});
+
+test('single words, compounds and stack names as people write them', async () => {
+  const laws = async (query) => (await call('search_design_laws', { query })).structuredContent.results.map((r) => r.id);
+  for (const q of ['touch-target', 'target+size', '\u201ctarget size\u201d', '44px', '44 px', 'CTA', '<button>']) assert.equal((await laws(q))[0], 'rule-target-size', q);
+  for (const q of ['accessibility', 'a11y']) assert.equal((await laws(q))[0], 'set-wcag-pour', q);
+  for (const q of ['typography', 'e-commerce checkout', 'drop-down', 'sign-up', 'onboarding']) assert.ok((await laws(q)).length, q);
+  const total = async (stack) => (await call('search_ui_resources', { query: 'chart', stack })).structuredContent.total;
+  for (const [name, same] of [['Vue.js', 'Vue'], ['Vue 3', 'Vue'], ['Vue3', 'Vue'], ['React 19', 'React'], ['Nextjs', 'Next.js'], ['TypeScript', 'TS']]) assert.equal(await total(name), await total(same), name);
+  assert.ok(await total('Vue') > 0);
+  assert.match((await call('search_ui_resources', { query: 'chart', stack: 'Cobol' })).structuredContent.note, /stack/);
+});
+
+test('unreadable colours are errors or reported, never a silent default', async () => {
+  for (const foreground of ['oklch(0.5 0.1)', 'hsl(210 x 40%)', 'lab(x y z)', 'color(srgb a b c)']) assert.equal((await call('check_color_contrast', { foreground, background: '#fff' })).isError, true, foreground);
+  const theme = async (colors, wrap = (x) => x) => call('theme_from_design_md', { design_md: wrap(`---\nname: D\ncolors:\n${colors}\n---\n# D\n`), kits: ['shadcn'] });
+  for (const r of [await theme('  primary: #0a7d5a\n  surface: #ffffff # page'), await theme('  primary: "#0a7d5a"', (x) => `\n\n\`\`\`markdown\n${x}\`\`\``)]) assert.match(r.structuredContent.kit_themes[0].text, /0a7d5a/i);
+  assert.match((await theme('  primary: nope')).content[0].text, /None of the values/);
+  assert.match((await theme('  a: 1\n  a: 2')).content[0].text, /not valid YAML at line/);
+  assert.ok((await theme('  primary: "#0a7d5a"\n  on-surface: "hsl(x 1% 1%)"')).structuredContent.problems.some((p) => /on-surface/.test(p)));
+});
+
+test('the scan shows accessibility first and says what it left out', async () => {
+  const css = Array.from({ length: 30 }, (_, i) => `.c${i}{color:#1f2937;background:#f9fafb;padding:${10 + i}px 14px}`).join('\n');
+  const s = (await call('scan_ui_source', { file_type: 'html', source: `<html lang="en"><head><meta name="viewport" content="width=device-width, user-scalable=no"><style>${css}</style></head><body><img src="hero.png"><div onclick="go()">Open</div><div tabindex="5">Side</div></body></html>` })).structuredContent;
+  assert.equal(s.summary.gate, 0, 'literal colours in a file without tokens are not failures');
+  assert.deepEqual(new Set(s.hits.slice(0, s.summary.accessibility).map((h) => h.wcag.length > 0)), new Set([true]));
+  for (const rule of ['WCAG-1.1.1', 'WCAG-2.1.1', 'WCAG-2.4.3']) assert.ok(s.hits.some((h) => h.rule === rule), rule);
+  assert.equal(s.truncated, true);
+  assert.equal(Object.values(s.by_rule).reduce((a, b) => a + b, 0), s.summary.gate + s.summary.soft + s.summary.advisory + s.summary.possible);
+});
+
+test('no input holds up the server: the scan has a time limit and the next one runs', async () => {
+  const slow = scanSource({ source: 'a{background:linear-gradient('.repeat(6000), ext: 'css', version: VERSION }, { limit: 300 });
+  let ticks = 0;
+  const timer = setInterval(() => { ticks += 1; }, 20);
+  await assert.rejects(slow, /took longer/);
+  clearInterval(timer);
+  assert.ok(ticks > 3, 'the server thread stayed free');
+  for (let i = 0; i < 3; i += 1) {
+    const next = await scanSource({ source: 'a:focus{outline:none}', ext: 'css', version: VERSION });
+    assert.ok(next.some((h) => h.rule === 'CMP-08'), 'one worker answers one scan after another');
+  }
+  for (const [ext, text] of [['jsx', 'a'], ['html', '<a '], ['vue', '{{']]) await scanSource({ source: text.repeat(50000 / text.length), ext, version: VERSION });
 });
 
 test('bad arguments come back as tool errors that name the field and never echo the value', async () => {
@@ -156,6 +229,9 @@ test('the transport: stateless POST only, Host and Origin checked, one message p
   assert.equal(batch.error.code, -32600);
   assert.equal(JSON.parse((await post('{nope')).body).error.code, -32700);
   assert.equal((await rpc('resources/list')).error.code, -32601);
+  assert.equal((await post({ jsonrpc: '2.0', id: 5, result: {} })).status, 202, 'a client response is accepted');
+  assert.equal((await handle({ method: 'GET', path: '//', headers: H })).status, 404);
+  assert.equal((await handle({ method: 'HEAD', path: '/healthz', headers: H })).status, 200);
   const r = await post({ jsonrpc: '2.0', id: 1, method: 'ping' });
   assert.equal(r.headers['mcp-session-id'], undefined, 'no session');
 });
@@ -174,17 +250,18 @@ test('the server runs over a real socket and refuses an oversized body', async (
   const port = 18766 + Math.floor(Math.random() * 1000);
   const child = spawn(process.execPath, [path.join(ROOT, 'mcp-server/server.mjs'), '--port', String(port)], { stdio: ['ignore', 'pipe', 'pipe'] });
   try {
+    let timer;
     await new Promise((resolve, reject) => {
       child.stdout.on('data', (d) => /tools on/.test(String(d)) && resolve());
       child.on('exit', (c) => reject(new Error(`exited ${c}`)));
-      setTimeout(() => reject(new Error('no start')), 5000);
-    });
+      timer = setTimeout(() => reject(new Error('no start')), 5000);
+    }).finally(() => clearTimeout(timer));
     const url = `http://127.0.0.1:${port}/mcp`;
     const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list' }) });
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('cache-control'), 'no-store');
     assert.equal((await res.json()).result.tools.length, TOOLS.length);
-    const big = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'x'.repeat(600 * 1024) });
+    const big = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'x'.repeat(1100 * 1024) });
     assert.equal(big.status, 413);
   } finally {
     child.kill();

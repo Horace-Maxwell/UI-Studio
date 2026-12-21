@@ -61,6 +61,7 @@ function skipString(s, i, end) {
 
 /** Index of the `}` matching the `{` at `open`, or `end` when unbalanced. */
 function findClose(s, open, end) {
+  if (s.lastIndexOf('}', end - 1) < open) return end;
   let depth = 0;
   for (let i = open; i < end; i += 1) {
     const ch = s[i];
@@ -411,17 +412,19 @@ export function hasGradient(value) {
 export function gradientArgs(value) {
   const s = String(value || '');
   const out = [];
+  const lastClose = s.lastIndexOf(')');
   const re = /(?:-webkit-|-moz-)?(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/gi;
   let m;
   while ((m = re.exec(s))) {
     let depth = 1;
     let j = m.index + m[0].length;
     const start = j;
-    while (j < s.length && depth > 0) {
+    while (j <= lastClose && depth > 0) {
       if (s[j] === '(') depth += 1;
       else if (s[j] === ')') depth -= 1;
       j += 1;
     }
+    if (depth > 0) j = s.length;
     out.push({ fn: m[0].replace(/\s*\($/, '').toLowerCase(), args: s.slice(start, j - 1), index: m.index });
   }
   return out;

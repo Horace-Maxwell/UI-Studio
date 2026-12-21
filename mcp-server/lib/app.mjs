@@ -4,7 +4,8 @@
 import { toolDescriptors, callTool, VERSION, TOOLS } from './tools.mjs';
 
 export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
-export const MAX_BODY_BYTES = 512 * 1024;
+// 200,000 characters of source, the most a tool takes, are up to 600 KB in Chinese and more once escaped.
+export const MAX_BODY_BYTES = 1024 * 1024;
 
 // The first 512 characters carry what matters most (hosts may read no further).
 export const INSTRUCTIONS = `UI-Studio's tools are read-only and keep nothing between calls. Use them for design knowledge (search_design_laws, get_design_law, list_design_systems, get_design_system), UI resources (search_ui_resources), themes (list_looks_and_kits, create_look_theme, theme_from_design_md) and two measurements (check_color_contrast, scan_ui_source). scan_ui_source reads source text only and renders nothing: never call a page accessible from it alone.
@@ -25,6 +26,8 @@ export function createApp({ allowedHosts = [], allowedOrigins = [], challenge = 
   const hostOk = (h) => !allowedHosts.length || allowedHosts.includes(String(h || '').toLowerCase().replace(/:\d+$/, ''));
 
   async function rpc(msg) {
+    // A client's reply to a request (this server sends none) is accepted and dropped.
+    if (msg && msg.jsonrpc === '2.0' && msg.method === undefined && ('result' in msg || 'error' in msg)) return { status: 202, headers: {}, body: '' };
     if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
       return rpcError(msg && typeof msg === 'object' ? msg.id : null, -32600, 'Invalid Request: send one JSON-RPC 2.0 message');
     }
@@ -61,14 +64,14 @@ export function createApp({ allowedHosts = [], allowedOrigins = [], challenge = 
 
   /** req: { method, path, headers (lower-case keys), body (string) } → { status, headers, body } */
   return async function handle(req) {
-    const url = new URL(req.path || '/', 'http://local');
+    const pathname = String(req.path || '/').split('?')[0];
     const h = req.headers || {};
-    if (url.pathname === '/healthz' && req.method === 'GET') return json(200, { ok: true, version: VERSION, tools: TOOLS.length });
-    if (url.pathname === '/.well-known/openai-apps-challenge' && req.method === 'GET') {
+    if (pathname === '/healthz' && (req.method === 'GET' || req.method === 'HEAD')) return json(200, { ok: true, version: VERSION, tools: TOOLS.length });
+    if (pathname === '/.well-known/openai-apps-challenge' && req.method === 'GET') {
       const token = typeof challenge === 'function' ? challenge() : challenge;
       return token ? text(200, token) : text(404, 'not found');
     }
-    if (url.pathname !== '/mcp') return text(404, 'not found');
+    if (pathname !== '/mcp') return text(404, 'not found');
     if (!hostOk(h.host)) return text(421, 'misdirected request');
     if (h.origin && !allowedOrigins.includes(h.origin)) return text(403, 'origin not allowed');
     if (req.method === 'GET' || req.method === 'DELETE') return { status: 405, headers: { allow: 'POST', 'content-type': 'text/plain; charset=utf-8' }, body: 'this server answers POST only (stateless, no event stream)' };

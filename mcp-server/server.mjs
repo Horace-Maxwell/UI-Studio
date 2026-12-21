@@ -12,6 +12,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { createApp, MAX_BODY_BYTES } from './lib/app.mjs';
 import { VERSION, TOOLS } from './lib/tools.mjs';
+import { warmUp } from './lib/scan.mjs';
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -67,5 +68,6 @@ server.requestTimeout = 30_000;
 server.headersTimeout = 15_000;
 server.listen(port, bind, () => {
   process.stdout.write(`UI-Studio MCP ${VERSION}: ${TOOLS.length} tools on http://${bind}:${port}/mcp (health: /healthz)\n`);
+  warmUp();
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));

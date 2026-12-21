@@ -144,7 +144,8 @@ export function resolveHandler(doc, expr) {
 export function listenerCalls(doc, events) {
   const out = [];
   const code = doc.code;
-  const re = /([A-Za-z_$][\w$.?]*(?:\([^()]*\))?(?:\.current)?)\s*\.\s*addEventListener\s*\(/g;
+  // The lookbehind starts each receiver once, at its first character: without it a long identifier costs its length squared.
+  const re = /(?<![\w$?]|[\w$?]\.)([A-Za-z_$][\w$.?]*(?:\([^()]*\))?(?:\.current)?)\s*\.\s*addEventListener\s*\(/g;
   let m;
   while ((m = re.exec(code))) {
     const open = m.index + m[0].length - 1;
@@ -160,7 +161,7 @@ export function listenerCalls(doc, events) {
     out.push({ target: m[1].replace(/\?/g, ''), event, handler, options: args[2] || '', offset: m.index, body: resolved?.body ?? null, name: resolved?.name ?? null });
   }
   // on<event> property assignments: window.onkeydown = …
-  const re2 = /([A-Za-z_$][\w$.]*)\s*\.\s*on([a-z]+)\s*=(?!=)\s*/g;
+  const re2 = /(?<![\w$]|[\w$]\.)([A-Za-z_$][\w$.]*)\s*\.\s*on([a-z]+)\s*=(?!=)\s*/g;
   while ((m = re2.exec(code))) {
     const event = m[2];
     if (events && !events.includes(event)) continue;

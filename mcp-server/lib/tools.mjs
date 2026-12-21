@@ -3,19 +3,16 @@
 // resources catalogue), writes a look or a DESIGN.md as component-library themes, measures a colour pair, or scans one
 // source file with the static lint rules. Nothing here renders a page, opens a browser or reaches another server.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validate } from './validate.mjs';
+import { scanSource, ScanError } from './scan.mjs';
+import { createIndex, fold, partialNote, stackFit, stackMatches, LAW_RELATED, RESOURCE_RELATED } from './search.mjs';
 import { parseColor, contrastRatio, composite, toHex } from '../../skills/ui-evaluator/scripts/lib/util/color.mjs';
 import { buildLook } from '../../skills/ui-evaluator/scripts/lib/looks/generate.mjs';
 import { KITS, KIT_IDS, kitTheme, designTheme, themeProblems } from '../../skills/ui-evaluator/scripts/lib/looks/kits.mjs';
 import { customise } from '../../skills/ui-evaluator/scripts/lib/commands/look.mjs';
-import { lawScore } from '../../skills/ui-evaluator/scripts/lib/commands/laws.mjs';
-import { score as resourceScore } from '../../skills/ui-evaluator/scripts/lib/commands/kits.mjs';
 import { parseDesign } from '../../skills/ui-evaluator/scripts/lib/tokens/design.mjs';
-import { lint, RULE_META } from '../../skills/ui-evaluator/scripts/lib/lint/index.mjs';
-import { loadProjectContext } from '../../skills/ui-evaluator/scripts/lib/lint/files.mjs';
 
 const SKILLS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills');
 const readJson = (...p) => JSON.parse(fs.readFileSync(path.join(SKILLS, ...p), 'utf8'));
@@ -27,8 +24,6 @@ export const VERSION = readJson('ui-evaluator', 'scripts', 'package.json').versi
 
 const LOOK_IDS = LOOKS.looks.map((l) => l.id);
 const CATEGORY_IDS = CATALOG.categories.map((c) => c.id);
-const norm = (s) => String(s || '').toLowerCase().trim();
-const words = (q) => norm(q).split(/\s+/).filter(Boolean);
 
 /** A tool's own failure: shown to the model as an error result, never as a protocol error. */
 export class ToolError extends Error {}
@@ -48,32 +43,60 @@ const themeFile = obj({
 const lawBrief = (e) => ({ id: e.id, name: e.name, aka: e.aka || [], family: e.family, grade: e.grade, statement: e.statement, do: e.do });
 const lawBriefSchema = obj({ id: str(''), name: str(''), aka: arr(str(''), ''), family: str(''), grade: str(''), statement: str(''), do: str('') }, ['id', 'name', 'aka', 'family', 'grade', 'statement', 'do']);
 
-const STOP = new Set('a an the of on in at to for and or with by from about how what which when where why should does do is are be can my our your this that these those it its page screen app website site ui design'.split(' '));
-const stem = (x) => (x.length > 4 && x.endsWith('ies') ? `${x.slice(0, -3)}y` : x.length > 4 && x.endsWith('es') && !x.endsWith('ses') ? x.slice(0, -2) : x.length > 3 && x.endsWith('s') && !x.endsWith('ss') ? x.slice(0, -1) : x);
-const lawHay = (e) => norm([e.id, e.name, ...(e.aka || []), e.family, e.statement, e.do, e.check, e.misuse].join(' '));
-// A word found in few entries says more than one found in many (inverse document frequency).
-const startsWord = (hay, k) => new RegExp(`(^|[^a-z0-9])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(hay);
-const rarity = (k) => Math.log((LAWS.laws.length + 1) / (LAWS.laws.filter((e) => startsWord(lawHay(e), k)).length + 1));
-function partialScore(e, keys, weight) {
-  const name = norm([e.id, e.name, ...(e.aka || [])].join(' '));
-  const hay = lawHay(e);
-  let s = 0;
-  for (const k of keys) if (startsWord(hay, k)) s += weight.get(k) * (startsWord(name, k) ? 3 : 1);
-  return s ? s + ({ A: 0.4, B: 0.3, C: 0.1, D: 0 }[e.grade] || 0) / 10 : 0;
+const LAW_ORDER = { A: 0.04, B: 0.03, C: 0.01, D: 0 };
+const searchLaws = createIndex(LAWS.laws, {
+  name: (e) => [e.id, e.name, ...(e.aka || [])],
+  text: (e) => [e.id, e.name, ...(e.aka || []), e.family, e.statement, e.do, e.check, e.misuse].join(' '),
+  related: LAW_RELATED,
+  bonus: (e) => LAW_ORDER[e.grade] || 0,
+  ignore: ['law', 'principle', 'rule', 'apply', 'check', 'them', 'guide', 'guideline', 'web'],
+});
+const searchResources = createIndex(CATALOG.items, {
+  name: (e) => [e.id, e.name, e.name.replace(/\s*[（(].*$/, '')],
+  text: (e) => [e.id, e.name, e.desc_zh, e.category.replace(/^ui-/, ''), ...(e.tags || []), ...(e.stack || [])].join(' '),
+  related: RESOURCE_RELATED,
+  bonus: (e) => (e.pick ? 1 : 0),
+  ignore: ['component', 'library', 'kit', 'tool', 'package', 'resource'],
+  factor: stackFit,
+});
+
+// A colour copied without its # is still that colour.
+const colourText = (s) => (/^\s*([0-9a-f]{3}|[0-9a-f]{6})\s*$/i.test(String(s ?? '')) ? `#${String(s).trim()}` : s);
+
+/**
+ * One entry by id, name or alias; else the only entry with one name that holds every word asked for. When several could
+ * be meant, none is returned: a wrong entry given confidently is worse than a list of the closest.
+ */
+function findNamed(list, q, names, ignore = []) {
+  const n = fold(q);
+  if (!/[\p{L}\p{N}]{2}/u.test(n)) return undefined;
+  const all = list.map((e) => ({ e, names: names(e).map(fold) }));
+  const only = (f) => {
+    const hits = all.filter(({ names: x }) => x.some(f));
+    return hits.length === 1 ? hits[0].e : undefined;
+  };
+  // "Hicks law", "Hick's law" and "Hick law" are one name.
+  const plain = (x) => x.replace(/\blaw\b/g, '').replace(/s\b/g, '').replace(/[^\p{L}\p{N}]/gu, '');
+  const w = n.split(/[^\p{L}\p{N}.]+/u).filter((x) => x && !/^(the|a|an|of|laws?|rules?|effect|principles?|heuristics?|is|what|\d)$/.test(x));
+  const kept = w.filter((x) => !ignore.includes(x));
+  const starts = kept.map((x) => new RegExp(`(^|[^\\p{L}\\p{N}])${x.replace(/\./g, '\\.')}${x.length < 4 ? '(?![\\p{L}\\p{N}])' : ''}`, 'u'));
+  const found = only((x) => x === n) || (plain(n) && only((x) => plain(x) === plain(n))) || (starts.length ? only((x) => starts.every((r) => r.test(x))) : undefined);
+  // "GOV.UK Design System (GDS)": try the name without its note.
+  const bare = q.replace(/\s*\([^)]*\)/g, '');
+  return found || (bare !== q ? findNamed(list, bare, names, ignore) : undefined);
+}
+const findLaw = (q) => findNamed(LAWS.laws, q, (e) => [e.id, e.name, ...(e.aka || [])]);
+const SYSTEM_AKA = { material3: ['Material You', 'Material 3', 'M3', 'MD3'], 'apple-hig': ['HIG', 'iOS'], 'ant-design-5': ['antd'], 'govuk-design-system': ['GDS', 'UK government'], uswds: ['US government', 'United States government'] };
+const findSystem = (q) => findNamed(SYSTEMS.systems, q, (s) => [s.id, s.name, ...(SYSTEM_AKA[s.id] || []), s.owner], ['design', 'system', 'language', 'guidelines', 'ui', 'next']);
+
+/** Forgive how a DESIGN.md is pasted: in a code fence, after blank lines, or with hex colours unquoted (a comment in YAML). */
+function tidyDesignMd(text) {
+  const t = text.replace(/^\uFEFF/, '').trim().replace(/^```[\w-]*\r?\n([\s\S]*?)\r?\n```$/, '$1').trimStart();
+  const end = t.indexOf('\n---', 3);
+  if (!t.startsWith('---') || end < 0) return t;
+  return t.slice(0, end).replace(/^([ \t]*[\w-]+:[ \t]*)(#[0-9a-f]{3,8})(?=[ \t]*(?:#.*)?\r?$)/gim, '$1"$2"') + t.slice(end);
 }
 
-function findLaw(q) {
-  const n = norm(q);
-  const L = LAWS.laws;
-  const w = words(q);
-  return L.find((x) => norm(x.id) === n) || L.find((x) => norm(x.name) === n) || L.find((x) => (x.aka || []).some((a) => norm(a) === n)) || L.find((x) => norm([x.name, ...(x.aka || [])].join(' ')).includes(n)) || L.find((x) => w.every((y) => norm([x.id, x.name, ...(x.aka || [])].join(' ')).includes(y)));
-}
-function findSystem(q) {
-  const n = norm(q);
-  const S = SYSTEMS.systems;
-  const w = words(q);
-  return S.find((s) => norm(s.id) === n) || S.find((s) => norm(s.name) === n) || S.find((s) => norm(`${s.name} ${s.owner}`).includes(n)) || S.find((s) => w.every((x) => norm(`${s.id} ${s.name} ${s.owner}`).includes(x)));
-}
 function startSteps(s) {
   const steps = [];
   if (s.official_library) steps.push(`On ${s.name}'s own platform or stack, use its library (${s.official_library}) and its tokens as they are.`);
@@ -84,13 +107,16 @@ function startSteps(s) {
   return steps;
 }
 
-// The project context of an empty folder: a scanned snippet is judged on its own, with no DESIGN.md or PRODUCT.md.
-let emptyProject = null;
-async function blankProject() {
-  if (emptyProject) return emptyProject;
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-studio-mcp-'));
-  emptyProject = { root, project: await loadProjectContext(root, { fast: false }) };
-  return emptyProject;
+const TOKEN_RULES = new Set(['COL-01', 'LAY-01']);
+const LEVELS = ['gate', 'soft', 'advisory', 'possible'];
+const MAX_HITS = 60;
+const PER_RULE = 5;
+/** Accessibility first, then by level; a rule that fires often shows PER_RULE hits before the rest fill the space. */
+function pickHits(all) {
+  const rank = (h) => (h.wcag.length ? 0 : 10) + LEVELS.indexOf(h.level);
+  const seen = {};
+  const sorted = all.map((h) => ({ h, extra: (seen[h.rule] = (seen[h.rule] || 0) + 1) > PER_RULE })).sort((a, b) => a.extra - b.extra || rank(a.h) - rank(b.h));
+  return sorted.slice(0, MAX_HITS).sort((a, b) => rank(a.h) - rank(b.h)).map((x) => x.h);
 }
 
 const LINT_EXT = { html: 'html', css: 'css', jsx: 'jsx', tsx: 'tsx', vue: 'vue', svelte: 'svelte', astro: 'astro' };
@@ -101,30 +127,23 @@ export const TOOLS = [
   {
     name: 'search_design_laws',
     title: 'Search design laws',
-    description: `Search UI-Studio's catalogue of ${LAWS.laws.length} design laws, principles and heuristics (Fitts's law, Hick's law, Gestalt grouping, memory limits, Nielsen's heuristics, Norman's principles and more). Each result has an evidence grade (A replicated HCI law or normative standard, B reliable effect, C contested, D rule of thumb), a one-line statement and what to do on a page. Use it when someone asks which principle applies to a design question, or wants the reasoning behind a layout choice. Entries holding every word of the query (in names, aliases and text) come first; when none holds them all, entries holding the most of them are returned with a note. With an empty query and a family or grade, lists that whole group. Use get_design_law for one entry in full.`,
+    description: `Search UI-Studio's catalogue of ${LAWS.laws.length} design laws, principles and heuristics (Fitts's law, Hick's law, Gestalt grouping, memory limits, Nielsen's heuristics, Norman's principles and more). Each result has an evidence grade (A replicated HCI law or normative standard, B reliable effect, C contested, D rule of thumb), a one-line statement and what to do on a page. Use it when someone asks which principle applies to a design question, or wants the reasoning behind a layout choice. Entries matching every word of the query come first, then close partial matches, with a note. With an empty query and a family or grade, lists that whole group. Use get_design_law for one entry in full.`,
     inputSchema: obj({
       query: str('Words to look for, in English, such as "target size" or "choice overload"; may be empty when a family or grade is given', { maxLength: 200 }),
       family: str('Only this family', { enum: LAWS.families }),
       grade: str('Only this evidence grade', { enum: ['A', 'B', 'C', 'D'] }),
       limit: { type: 'integer', description: 'Most results to return (default 10)', minimum: 1, maximum: 30 },
     }, ['query']),
-    outputSchema: obj({ total: { type: 'integer', description: 'How many entries matched' }, results: arr(lawBriefSchema, 'The best matches first'), note: str('Present when no entry matched every word') }, ['total', 'results']),
+    outputSchema: obj({ total: { type: 'integer', description: 'How many entries matched' }, results: arr(lawBriefSchema, 'The best matches first'), note: str('Present when some results match only part of the query') }, ['total', 'results']),
     run({ query, family, grade, limit = 10 }) {
-      const w = words(query);
-      if (!w.length && !family && !grade) throw new ToolError('Give a query, a family or a grade.');
-      const order = { A: 0, B: 1, C: 2, D: 3 };
-      const pool = LAWS.laws.filter((e) => (!family || e.family === family) && (!grade || e.grade === grade));
-      let hits = pool.map((e) => ({ e, s: w.length ? lawScore(e, w) : 4 - (order[e.grade] ?? 4) })).filter((h) => h.s > 0).sort((a, b) => b.s - a.s);
-      if (hits.length || !w.length) return { total: hits.length, results: hits.slice(0, limit).map((h) => lawBrief(h.e)) };
-      // No entry holds every word: rank by how many of the meaningful words each entry holds.
-      const keys = [...new Set(w.filter((x) => !STOP.has(x)).map(stem))];
-      const weight = new Map(keys.map((k) => [k, rarity(k)]));
-      hits = pool.map((e) => ({ e, s: partialScore(e, keys, weight) })).filter((h) => h.s > 0).sort((a, b) => b.s - a.s);
-      return {
-        total: hits.length,
-        results: hits.slice(0, limit).map((h) => lawBrief(h.e)),
-        ...(hits.length ? { note: 'No entry matched every word; these match some of them, the most matched first.' } : {}),
-      };
+      const inGroup = (e) => (!family || e.family === family) && (!grade || e.grade === grade);
+      if (!query.trim()) {
+        if (!family && !grade) throw new ToolError('Give a query, a family or a grade.');
+        const group = LAWS.laws.filter(inGroup).sort((a, b) => a.grade.localeCompare(b.grade));
+        return { total: group.length, results: group.slice(0, limit).map(lawBrief) };
+      }
+      const found = searchLaws(query, inGroup);
+      return { total: found.hits.length, results: found.hits.slice(0, limit).map(lawBrief), ...partialNote(found) };
     },
   },
   {
@@ -135,7 +154,10 @@ export const TOOLS = [
     outputSchema: obj({ law: looseObj('The entry: id, name, aka, family, grade, statement, do, check, misuse, numbers, source') }, ['law']),
     run({ law }) {
       const e = findLaw(law);
-      if (!e) throw new ToolError(`No entry matches "${law.slice(0, 120)}". Try search_design_laws with a word from its name.`);
+      if (!e) {
+        const near = searchLaws(law).hits.slice(0, 3).map((x) => `${x.name} (${x.id})`);
+        throw new ToolError(`No single entry is named "${law.slice(0, 120)}". ${near.length ? `Closest: ${near.join(', ')}.` : 'Try search_design_laws with a word from its name.'}`);
+      }
       return { law: e };
     },
   },
@@ -166,14 +188,14 @@ export const TOOLS = [
     outputSchema: obj({ system: looseObj('The summary, with its sources'), start_steps: arr(str(''), 'How to start a build in its manner') }, ['system', 'start_steps']),
     run({ system }) {
       const s = findSystem(system);
-      if (!s) throw new ToolError(`No design system matches "${system.slice(0, 120)}". list_design_systems names them all.`);
+      if (!s) throw new ToolError(`No single design system matches "${system.slice(0, 120)}". list_design_systems names them all.`);
       return { system: s, start_steps: startSteps(s) };
     },
   },
   {
     name: 'search_ui_resources',
     title: 'Search UI resources',
-    description: `Search UI-Studio's catalogue of ${CATALOG.items.length} UI resources: component libraries, animation and effect kits, charts, tables, editors, templates, icons, illustrations, fonts and design-system kits, with their link, stack, install command and the generic-AI-look risks each tends to bring. Descriptions are in Chinese (description_zh); translate them for the person when needed. Use it when someone needs a component, library or asset for a build. Every query word must match; filter by category or stack to narrow.`,
+    description: `Search UI-Studio's catalogue of ${CATALOG.items.length} UI resources: component libraries, animation and effect kits, charts, tables, editors, templates, icons, illustrations, fonts and design-system kits, with their link, stack, install command and the generic-AI-look risks each tends to bring. Descriptions are in Chinese (description_zh); translate them for the person when needed. Use it when someone needs a component, library or asset for a build. Entries matching every word come first, then close partial matches, with a note; filter by category or stack to narrow.`,
     inputSchema: obj({
       query: str('Words to look for, such as "date picker" or "chart react"; may be empty when a category or stack is given', { maxLength: 200 }),
       category: str('Only this category', { enum: CATEGORY_IDS }),
@@ -188,19 +210,17 @@ export const TOOLS = [
         id: str(''), name: str(''), category: str(''), stack: arr(str(''), ''), url: str(''), install: { type: ['string', 'null'] },
         description_zh: str('The description, in Chinese'), tags: arr(str(''), ''), first_choice: { type: 'boolean' }, tell_risk: arr(str(''), 'Generic-AI-look tells it tends to trip'),
       }, ['id', 'name', 'category', 'stack', 'url', 'install', 'description_zh', 'tags', 'first_choice', 'tell_risk']), 'The best matches first'),
+      note: str('Present when some results match only part of the query'),
     }, ['total', 'results']),
     run({ query, category, stack, picks_only, avoid_ai_tells, limit = 10 }) {
-      const w = words(query);
-      const st = norm(stack);
-      if (!w.length && !category && !st) throw new ToolError('Give a query, a category or a stack.');
-      const hits = CATALOG.items
-        .filter((e) => (!category || e.category === category) && (!st || e.stack.some((s) => norm(s).includes(st))) && (!picks_only || e.pick) && (!avoid_ai_tells || !e.tell_risk.length))
-        .map((e) => ({ e, s: w.length ? resourceScore(e, w) : 1 + (e.pick ? 1 : 0) }))
-        .filter((h) => h.s > 0)
-        .sort((a, b) => b.s - a.s || a.e.name.localeCompare(b.e.name));
+      const kept = (e) => (!category || e.category === category) && (!stack || stackMatches(stack, e.stack)) && (!picks_only || e.pick) && (!avoid_ai_tells || !e.tell_risk.length);
+      if (!query.trim() && !category && !stack) throw new ToolError('Give a query, a category or a stack.');
+      const listed = () => CATALOG.items.filter(kept).sort((a, b) => !!b.pick - !!a.pick || a.name.localeCompare(b.name));
+      const found = query.trim() ? searchResources(query, kept) : { hits: listed(), full: listed().length };
       return {
-        total: hits.length,
-        results: hits.slice(0, limit).map(({ e }) => ({ id: e.id, name: e.name, category: e.category, stack: e.stack, url: e.url, install: e.install || null, description_zh: e.desc_zh || '', tags: e.tags || [], first_choice: !!e.pick, tell_risk: e.tell_risk || [] })),
+        total: found.hits.length,
+        results: found.hits.slice(0, limit).map((e) => ({ id: e.id, name: e.name, category: e.category, stack: e.stack, url: e.url, install: e.install || null, description_zh: e.desc_zh || '', tags: e.tags || [], first_choice: !!e.pick, tell_risk: e.tell_risk || [] })),
+        ...(found.hits.length ? partialNote(found) : stack ? { note: `Nothing for this query lists the stack "${stack}". Try without the stack, or with its plain name (React, Vue, Svelte, HTML, Tailwind, Flutter, SwiftUI).` } : {}),
       };
     },
   },
@@ -242,7 +262,7 @@ export const TOOLS = [
       const base = LOOKS.looks.find((l) => l.id === look);
       let custom;
       try {
-        custom = customise(base, { accent, groundHue: ground_hue, care: !!care });
+        custom = customise(base, { accent: colourText(accent), groundHue: ground_hue, care: !!care });
       } catch (err) {
         throw new ToolError(/grey/.test(String(err.message)) ? 'accent is nearly grey: give a colour with some saturation, or leave accent out to keep the look\'s own.' : 'accent is not a colour UI-Studio can read (use hex, rgb(), hsl() or oklch()).');
       }
@@ -262,7 +282,7 @@ export const TOOLS = [
   {
     name: 'theme_from_design_md',
     title: 'Theme from a DESIGN.md',
-    description: "Turn a DESIGN.md in Google's format (a brand's file, an export from a design tool, the project's own) into the theme file of one or more component libraries. Its colours are kept as they are, roles it lacks are filled and listed in notes, and every mapped text pair below a 4.5:1 contrast ratio is reported in problems for the person to fix. Paste the file's text, front matter included. Nothing is stored.",
+    description: "Turn a DESIGN.md in Google's format (a brand's file, an export from a design tool, the project's own) into the theme file of one or more component libraries. Its colours are kept as they are, roles it lacks are filled and listed in notes, and every unreadable colour and every mapped text pair below a 4.5:1 contrast ratio is reported in problems for the person to fix. Paste the file's text, front matter included. Nothing is stored.",
     inputSchema: obj({
       design_md: str('The DESIGN.md text, with its YAML front matter (colors, typography, rounded)', { minLength: 10, maxLength: 100000 }),
       kits: arr(str('Kit id', { enum: KIT_IDS }), 'Component libraries to write themes for', { minItems: 1, maxItems: KIT_IDS.length, uniqueItems: true }),
@@ -270,19 +290,28 @@ export const TOOLS = [
     outputSchema: obj({
       name: str('The design name from the file'),
       notes: arr(str(''), 'Roles the file lacked and how each was filled'),
-      problems: arr(str(''), 'Mapped text pairs under 4.5:1'),
+      problems: arr(str(''), 'Colours that could not be read, and mapped text pairs under 4.5:1'),
       kit_themes: arr(themeFile, ''),
     }, ['name', 'notes', 'problems', 'kit_themes']),
     run({ design_md, kits }) {
       let parsed;
       try {
-        parsed = parseDesign(design_md);
+        parsed = parseDesign(tidyDesignMd(design_md));
       } catch {
         throw new ToolError('The text could not be read as a DESIGN.md. It needs YAML front matter between --- lines.');
       }
-      if (!parsed.fm || !parsed.fm.colors) throw new ToolError('The DESIGN.md has no colors in its front matter, so there is nothing to theme.');
+      if (!parsed.fm) {
+        const why = parsed.problems.join(' ');
+        const line = why.match(/does not parse: (line \d+)/);
+        throw new ToolError(line ? `The front matter is not valid YAML at ${line[1]} (a repeated key, a tab or an unclosed quote are the usual causes).` : 'The text has no YAML front matter to read: it must start with a --- line and close with another.');
+      }
+      const colours = Object.entries(parsed.fm.colors || {});
+      const unread = colours.filter(([, v]) => !parseColor(v)).map(([k]) => k);
+      if (!colours.length) throw new ToolError('The DESIGN.md has no colors in its front matter, so there is nothing to theme.');
+      if (unread.length === colours.length) throw new ToolError(`None of the values under colors is a colour UI-Studio can read (${unread.slice(0, 8).join(', ')}). Write each as a quoted hex value, such as primary: "#0a7d5a".`);
+      for (const k of unread) delete parsed.fm.colors[k];
       const { theme, notes } = designTheme(parsed.fm, { id: 'design' });
-      const problems = [];
+      const problems = unread.map((k) => `colors.${k} is not a colour UI-Studio can read, so it was left out`);
       const kit_themes = kits.map((k) => {
         const { file, text, kit } = kitTheme(k, theme);
         problems.push(...themeProblems(k, text));
@@ -307,8 +336,8 @@ export const TOOLS = [
       }, ['text_aa', 'large_text_aa', 'non_text_aa', 'text_aaa', 'large_text_aaa']),
     }, ['foreground', 'background', 'ratio', 'passes']),
     run({ foreground, background }) {
-      const f = parseColor(foreground);
-      const b = parseColor(background);
+      const f = parseColor(colourText(foreground));
+      const b = parseColor(colourText(background));
       if (!f) throw new ToolError('foreground is not a colour UI-Studio can read (use hex, rgb(), hsl() or oklch()).');
       if (!b) throw new ToolError('background is not a colour UI-Studio can read (use hex, rgb(), hsl() or oklch()).');
       if (b.alpha !== undefined && b.alpha < 1) throw new ToolError('background must be opaque: give the colour as it shows after everything behind it.');
@@ -324,35 +353,40 @@ export const TOOLS = [
   {
     name: 'scan_ui_source',
     title: 'Scan UI source',
-    description: "Scan one UI source file (HTML, CSS, JSX, TSX, Vue, Svelte or Astro) with UI-Studio's static rules: accessibility mistakes visible in the source (images without alt text, focus outlines removed with no replacement, positive tabindex, click handlers with no keyboard support, zoom locked, paste blocked), animation with no reduced-motion fallback, generic AI-look patterns (default indigo-violet accents, gradient text, glows, emoji as icons, uniform entrance animation), placeholder or invented copy and buzzwords, and colour and spacing literals that are not tokens. Each hit has a rule id, a level (gate, soft, advisory, possible), the line, the snippet and a fix. It reads the text only: nothing is rendered, so contrast as drawn, layout, labels computed by the browser, keyboard use and touch-target size are not checked. The source is not stored.",
+    description: "Scan one UI source file (HTML, CSS, JSX, TSX, Vue, Svelte or Astro) with UI-Studio's static rules: accessibility mistakes visible in the source (images without alt text, focus outlines removed with no replacement, positive tabindex, click handlers with no keyboard support, zoom locked, paste blocked), animation with no reduced-motion fallback, generic AI-look patterns (default indigo-violet accents, gradient text, glows, emoji as icons, uniform entrance animation), placeholder or invented copy and buzzwords, and colour and spacing literals that are not tokens. Each hit has a rule id, a level, the line, the snippet, a fix and the WCAG criteria it relates to; accessibility hits come first. The level (gate, soft, advisory, possible) is how UI-Studio's own build process treats the rule, not how serious the problem is: an accessibility hit matters at any level. It reads the text only: nothing is rendered, so contrast as drawn, layout, labels computed by the browser, keyboard use and touch-target size are not checked. The source is not stored.",
     inputSchema: obj({
       source: str('The file text', { minLength: 1, maxLength: 200000 }),
       file_type: str('The kind of file', { enum: Object.keys(LINT_EXT) }),
     }, ['source', 'file_type']),
     outputSchema: obj({
-      summary: obj({ gate: { type: 'integer', description: 'Hits that fail a quality gate' }, soft: { type: 'integer', description: 'Soft tells that need a decision' }, advisory: { type: 'integer', description: 'Reported, never gating' }, possible: { type: 'integer', description: 'Experimental, never counted' } }, ['gate', 'soft', 'advisory', 'possible']),
+      summary: obj({ gate: { type: 'integer', description: "Hits that would stop UI-Studio's own build" }, soft: { type: 'integer', description: 'Soft tells that need a decision' }, advisory: { type: 'integer', description: 'Reported, never gating' }, possible: { type: 'integer', description: 'Experimental, never counted' }, accessibility: { type: 'integer', description: 'Hits at any level that relate to a WCAG criterion' } }, ['gate', 'soft', 'advisory', 'possible', 'accessibility']),
+      by_rule: looseObj('How many hits each rule has, listed or not'),
       hits: arr(obj({
         rule: str(''), level: str('', { enum: ['gate', 'soft', 'advisory', 'possible'] }), title: str(''), line: { type: ['integer', 'null'] },
         snippet: str(''), fix: str(''), wcag: arr(str(''), 'WCAG success criteria it relates to'),
-      }, ['rule', 'level', 'title', 'line', 'snippet', 'fix', 'wcag']), 'Gate-level hits first'),
+      }, ['rule', 'level', 'title', 'line', 'snippet', 'fix', 'wcag']), 'Accessibility hits first'),
       shown: { type: 'integer', description: 'How many hits are listed (at most 60)' },
+      truncated: { type: 'boolean', description: 'True when some hits are only counted in by_rule' },
       not_checked: str('What a static scan cannot see'),
-    }, ['summary', 'hits', 'shown', 'not_checked']),
+    }, ['summary', 'by_rule', 'hits', 'shown', 'truncated', 'not_checked']),
     async run({ source, file_type }) {
-      const { root, project } = await blankProject();
-      const rel = `snippet.${LINT_EXT[file_type]}`;
-      const res = lint({ root, files: [{ abs: path.join(root, rel), rel, text: source, nonShipped: false }], fonts: [], project, version: VERSION });
-      const all = res.hits.map((h, i) => {
-        const raw = res.raws[i];
-        const meta = RULE_META[raw.id] || {};
-        return {
-          rule: raw.id, level: h.level, title: h.title, line: raw.line ?? null, snippet: String(raw.snippet || '').slice(0, 200), fix: String(h.recommendation || ''),
-          wcag: [...new Set([...(meta.wcag || []), ...(meta.criterion?.kind === 'wcag' ? [meta.criterion.id] : [])])],
-        };
-      });
-      const { gate, soft, advisory, possible } = res.summary;
-      const hits = all.slice(0, 60);
-      return { summary: { gate, soft, advisory, possible }, hits, shown: hits.length, not_checked: NOT_CHECKED };
+      let all;
+      try {
+        all = await scanSource({ source, ext: LINT_EXT[file_type], version: VERSION });
+      } catch (err) {
+        throw err instanceof ScanError ? new ToolError(err.message) : err;
+      }
+      // A pasted file has no DESIGN.md to take tokens from, so its literals are worth a mention, not a failure.
+      for (const h of all) if (TOKEN_RULES.has(h.rule)) h.level = 'advisory';
+      const summary = { gate: 0, soft: 0, advisory: 0, possible: 0, accessibility: 0 };
+      const by_rule = {};
+      for (const h of all) {
+        summary[h.level] = (summary[h.level] || 0) + 1;
+        if (h.wcag.length) summary.accessibility += 1;
+        by_rule[h.rule] = (by_rule[h.rule] || 0) + 1;
+      }
+      const hits = pickHits(all);
+      return { summary, by_rule, hits, shown: hits.length, truncated: hits.length < all.length, not_checked: NOT_CHECKED };
     },
   },
 ];

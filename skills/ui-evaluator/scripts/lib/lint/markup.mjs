@@ -659,6 +659,7 @@ function parseJsxElement(S, i, end, parent) {
 function parseHtmlLike(S, flavor) {
   const { text } = S;
   const end = text.length;
+  const lastTagClose = text.lastIndexOf('>');
   S.markup = true;
   let i = 0;
   if (flavor === 'astro' && text.startsWith('---')) {
@@ -674,7 +675,10 @@ function parseHtmlLike(S, flavor) {
   const flush = (a, b) => {
     if (b <= a) return;
     let raw = text.slice(a, b);
-    if (flavor === 'vue') raw = raw.replace(/\{\{[\s\S]*?\}\}/g, (m) => ' '.repeat(m.length));
+    if (flavor === 'vue') {
+      const last = raw.lastIndexOf('}}') + 2; // an unclosed {{ after this would search to the end each time
+      if (last > 1) raw = raw.slice(0, last).replace(/\{\{[\s\S]*?\}\}/g, (m) => ' '.repeat(m.length)) + raw.slice(last);
+    }
     if (!raw.trim()) return;
     // Split on blank runs so offsets stay close to the words.
     const lead = raw.length - raw.trimStart().length;
@@ -744,7 +748,7 @@ function parseHtmlLike(S, flavor) {
       continue;
     }
     flush(textStart, i);
-    const r = parseHtmlTag(S, i, end, top(), flavor);
+    const r = i < lastTagClose && parseHtmlTag(S, i, end, top(), flavor);
     if (!r) {
       i += 1;
       textStart = i;
@@ -1173,8 +1177,4 @@ export function elementText(S, el, limit = 600) {
   visit(el);
   for (const s of S.strings) if (s.inJsxChild && s.el === el && !s.classLike) parts.push(s.value);
   return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, limit);
-}
-
-export function classesOf(S, el) {
-  return S.classTokens.filter((t) => t.el === el).map((t) => t.value);
 }
