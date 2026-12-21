@@ -29,13 +29,6 @@ export function cropImage(img, [x, y, w, h], scale = 1) {
   return { width: cw, height: ch, data, x: x0, y: y0 };
 }
 
-export function pixelAt(img, x, y) {
-  const xi = Math.min(img.width - 1, Math.max(0, Math.round(x)));
-  const yi = Math.min(img.height - 1, Math.max(0, Math.round(y)));
-  const i = (yi * img.width + xi) * 4;
-  return { r: img.data[i] / 255, g: img.data[i + 1] / 255, b: img.data[i + 2] / 255, alpha: img.data[i + 3] / 255 };
-}
-
 /**
  * Pixel difference between two images of possibly different sizes. The overlapping area is compared with
  * pixelmatch; rows or columns outside the overlap count as changed.

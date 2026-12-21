@@ -73,7 +73,7 @@ export async function ensureApp(config, root, { allowRemote = false, log = () =>
       return proc.child.pid;
     },
     stop: async () => proc.stop(),
-    revive: async () => {
+    revive: singleFlight(async () => {
       if (await reachable(base)) return true;
       // A server that just died may not have reported its exit yet.
       const end = Date.now() + 3000;
@@ -89,9 +89,17 @@ export async function ensureApp(config, root, { allowRemote = false, log = () =>
         log(err.userMessage || err.message);
         return false;
       }
-    },
+    }),
     describe: () => (proc.exited() ? `the app process uie started exited (${describeExit(proc.exited())})${proc.tail().length ? `; last output: ${proc.tail().slice(-3).join(' | ')}` : ''}` : `the app uie started is running but ${base} refused the connection`),
   };
+}
+
+/** Pages load in parallel: callers that arrive while a restart runs share it. */
+function singleFlight(fn) {
+  let running = null;
+  return () => (running ??= fn().finally(() => {
+    running = null;
+  }));
 }
 
 function describeExit(e) {

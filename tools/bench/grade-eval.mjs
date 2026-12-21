@@ -122,7 +122,7 @@ function routesOf(f) {
   return new Set((f.locations || []).map((l) => normRoute(l.route)));
 }
 // One finding explains at most one defect (a maximum matching): several defects share a criterion and route in every
-// fixture, and one finding used to "find" four of them (round 6 run 3: F-0023 for D06, D08, D09 and D12).
+// fixture.
 function matchDefects(defects, findings) {
   const fits = (d, f) => {
     const want = new Set([d.criterion, ...(d.also_criteria || [])]);

@@ -10,6 +10,8 @@ import { wordList, matchList } from '../data.mjs';
 import { ensureProbeLib, reloadState, waitSettled, clickId, isDestructive, isLocalPage, formFields, plausibleValue, invalidValue, fillFields, trackRequests, handleFor, pageGuard } from '../interact.mjs';
 
 export const mode = 'standalone';
+/** Forms are really submitted, so the next page loads only after this one is done. */
+export const writes = true;
 export const openOptions = { bare: true };
 export const criteria = ['A11Y-13', 'A11Y-14', 'CPY-04'];
 const TEXT_LIKE = new Set(['text', 'email', 'tel', 'url', 'number', 'search', 'password', 'date', 'time', 'datetime-local', 'month', 'week', 'textarea']);

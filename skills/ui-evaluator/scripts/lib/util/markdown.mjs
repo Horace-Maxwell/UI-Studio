@@ -23,19 +23,6 @@ export function sections(md, level = 2) {
   return out;
 }
 
-export function headings(md) {
-  const out = [];
-  let inFence = false;
-  String(md || '')
-    .split(/\r?\n/)
-    .forEach((l, i) => {
-      if (/^```/.test(l.trim())) inFence = !inFence;
-      const m = !inFence && l.match(/^(#{1,6})\s+(.+?)\s*#*\s*$/);
-      if (m) out.push({ level: m[1].length, title: m[2].trim(), line: i + 1 });
-    });
-  return out;
-}
-
 function splitRow(line) {
   const inner = line.trim().replace(/^\|/, '').replace(/\|$/, '');
   const cells = [];
@@ -77,14 +64,6 @@ export function tables(md) {
     i = j - 1;
   }
   return out;
-}
-
-/** Rows of the first table as objects keyed by lower-cased header. */
-export function tableObjects(md) {
-  const t = tables(md)[0];
-  if (!t) return [];
-  const keys = t.header.map((h) => h.toLowerCase());
-  return t.rows.map((r) => Object.fromEntries(keys.map((k, i) => [k, r[i] ?? ''])));
 }
 
 /** Template placeholders left in text (after removing comments), e.g. "[Product name]" or "[one line: …]". */

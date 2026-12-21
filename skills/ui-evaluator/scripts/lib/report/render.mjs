@@ -2,7 +2,7 @@
 // every row traces to a file. Lead-written prose (strengths, divergent-item questions, next steps) comes from
 // runs/<id>/debrief.md sections when present.
 import path from 'node:path';
-import { readJson, readText, exists } from '../util/fs.mjs';
+import { readText, exists } from '../util/fs.mjs';
 import { sections, stripComments } from '../util/markdown.mjs';
 import { primaryCriterion, PRIORITY_ORDER } from '../findings/core.mjs';
 import { GATES, GATE_NAMES, loadRules } from '../gates/rules.mjs';

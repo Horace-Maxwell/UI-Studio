@@ -1,6 +1,6 @@
 // uie gates — compute every criterion, gate and the assurance level (QUALITY-BAR §2–§4).
 import path from 'node:path';
-import { readJson, writeJson, exists } from '../util/fs.mjs';
+import { readJson, writeJson } from '../util/fs.mjs';
 import { UsageError } from '../util/args.mjs';
 import { resolveRun, loadConfig, appendIndex, updateManifest } from '../project.mjs';
 import { loadRules, loadData, GATES, GATE_NAMES } from '../gates/rules.mjs';

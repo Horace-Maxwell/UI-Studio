@@ -375,18 +375,6 @@ export function applyFixReview(findings, fixReviewDoc) {
   return { counts, held, independent, disposition, overridden, regressions: fixReviewDoc.regressions || [] };
 }
 
-/** Mark register findings stale when their anchors no longer resolve in a run's evidence (EVD-08). */
-export function markStale(register, unresolvedIds, runId) {
-  let n = 0;
-  for (const f of register.findings || []) {
-    if (!unresolvedIds.has(f.id)) continue;
-    if (['verified', 'resolved', 'dismissed', 'wont_fix', 'rejected', 'stale'].includes(f.status)) continue;
-    setStatus(f, 'stale', { by: 'uie', note: `anchor did not resolve in run ${runId}`, force: true });
-    n += 1;
-  }
-  return n;
-}
-
 // --- splitting a finding (ADR-037) -----------------------------------------------------------------------------------
 
 const idNum = (id) => Number(String(id).replace(/\D/g, '')) || 0;

@@ -112,8 +112,7 @@ export async function main(argv) {
   }
   const mod = await import(`./commands/${spec.file}.mjs`);
   const args = parseArgs(rest, mod.argSpec || {});
-  // An option the command does not know used to be ignored without a word: `--part 2` built one packet, `--levle L2`
-  // checked L3 (review of 2026-10-24, L2). A near miss of a known option is an error; any other unknown option a warning.
+  // A near miss of a known option (`--levle L2`) is an error; any other unknown option is a warning.
   const known = knownOptions(spec, mod);
   const unknown = Object.keys(args).filter((k) => k !== '_' && !known.has(k));
   const typos = unknown.map((k) => [k, nearest(k, known)]).filter(([, near]) => near);

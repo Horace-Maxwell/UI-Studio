@@ -84,9 +84,7 @@ export function identitySelector(sel) {
  * Identity fingerprint (FRAMEWORK §4.3): criterion + location + normalised snippet, never line numbers.
  * Deterministic findings are grouped per rule and route, so their identity is rule + routes.
  * A judged finding's identity is its primary location (the page without its query, the state, the selector with
- * combinators alike) and its primary criterion. A second location, a query string, a child combinator or a change
- * of problem_type used to give the same problem a new ID on a re-audit, and the old one kept counting against the
- * gates (review of 2026-10-24, M2).
+ * combinators alike) and its primary criterion, so a second location or a new problem_type keeps its ID on a re-audit.
  */
 export function fingerprint(f) {
   const c = primaryCriterion(f);
@@ -112,20 +110,6 @@ export function legacyFingerprint(f) {
 
 // --- severity ------------------------------------------------------------------------------
 
-/** Suggested severity from a rater's own factors (METHODS §5): monotone in every factor. */
-export function suggestedSeverity({ frequency, impact, persistence }) {
-  const f = Number(frequency);
-  const i = Number(impact);
-  const p = Number(persistence);
-  if (![f, i, p].every(Number.isInteger)) throw new Error('factors must be integers');
-  if (f < 0 || f > 3 || i < 0 || i > 3 || p < 0 || p > 2) throw new Error('factor out of range');
-  let s = i + Math.floor((f + p) / 2);
-  if (s > 4) s = 4;
-  if (i === 0) s = Math.min(s, 1);
-  if (i === 3) s = Math.max(s, 3);
-  return s;
-}
-
 export const PRIORITY_ORDER = ['P0', 'P1', 'P2', 'P3', 'none'];
 
 export function priorityFromMean(mean) {
@@ -141,10 +125,6 @@ const prioRank = (p) => {
   const i = PRIORITY_ORDER.indexOf(p);
   return i < 0 ? PRIORITY_ORDER.length : i;
 };
-
-export function maxPriority(a, b) {
-  return prioRank(a) <= prioRank(b) ? a : b;
-}
 
 /**
  * Apply the gating policy (QUALITY-BAR §6): peripheral journeys capped at P2, then the G1/G2 floor at P1, which

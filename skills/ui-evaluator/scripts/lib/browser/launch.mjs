@@ -2,8 +2,6 @@
 // only localhost, 127.0.0.1, [::1], *.localhost and file: URLs are opened unless --allow-remote is passed.
 import { UsageError } from '../util/args.mjs';
 
-export const PREFERENCES = ['default', 'reduced-motion', 'forced-colors', 'more-contrast'];
-
 /** True for URLs the browser layer may open without --allow-remote. */
 export function isLocalUrl(url) {
   let u;

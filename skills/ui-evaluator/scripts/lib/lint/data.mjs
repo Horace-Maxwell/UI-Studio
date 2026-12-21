@@ -56,11 +56,18 @@ export function listMeta(lang, name) {
   return meta;
 }
 
+const globalRes = new WeakMap();
+function globalRe(entry) {
+  if (!globalRes.has(entry)) globalRes.set(entry, new RegExp(entry.re.source, entry.re.flags.includes('g') ? entry.re.flags : `${entry.re.flags}g`));
+  return globalRes.get(entry);
+}
+
 /** Every match of a compiled list in a text: [{ entry, index, match }]. */
 export function matchAll(list, text) {
   const out = [];
   for (const e of list) {
-    const re = new RegExp(e.re.source, e.re.flags.includes('g') ? e.re.flags : `${e.re.flags}g`);
+    const re = globalRe(e);
+    re.lastIndex = 0;
     let m;
     while ((m = re.exec(text))) {
       out.push({ entry: e, index: m.index, match: m[0] });

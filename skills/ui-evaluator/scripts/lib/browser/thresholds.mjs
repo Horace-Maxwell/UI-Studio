@@ -1,6 +1,6 @@
 // Pure threshold helpers behind the browser checks. Numbers repeat QUALITY-BAR (G1–G4) exactly;
 // proposals marked [calibrating] there are marked here too. No DOM, no Playwright: unit-tested directly.
-import { parseColor, contrastRatio, toOklch, rgbToHsl, luminance } from '../util/color.mjs';
+import { parseColor, contrastRatio, toOklch, rgbToHsl } from '../util/color.mjs';
 
 const EPS = 0.005;
 
@@ -464,11 +464,6 @@ export function isValidLangTag(lang) {
   return /^[a-z]{2,3}(-[A-Za-z]{4})?(-([A-Za-z]{2}|\d{3}))?(-[A-Za-z0-9]{5,8})*$/i.test(String(lang || ''));
 }
 
-/** Chinese tag carries a region or script subtag (zh-CN, zh-TW, zh-HK, zh-Hans, zh-Hant…). */
-export function chineseTagHasSubtag(lang) {
-  return /^zh-(hans|hant|cn|tw|hk|mo|sg)\b/i.test(String(lang || ''));
-}
-
 const SIMPLIFIED_ONLY = '们这个来时为说国会对样还发经过动学现开实点进后种问长没东机关处变见门车让钱书电话应该区汉语图写听觉爱时间头边见众';
 const TRADITIONAL_ONLY = '們這個來時為說國會對樣還發經過動學現開實點進後種問長沒東機關處變見門車讓錢書電話應該區漢語圖寫聽覺愛時間頭邊見眾';
 
@@ -521,10 +516,6 @@ export function isCream(c) {
   const G = Math.round(c.g * 255);
   const B = Math.round(c.b * 255);
   return Math.min(R, G, B) >= 209 && R >= G && G >= B && R - B >= 6 && R - B <= 48;
-}
-
-export function relLuminance(c) {
-  return luminance(c);
 }
 
 export function round(v, d = 2) {

@@ -7,8 +7,8 @@
 import { parseColor, deltaEOK, toOklch } from '../../util/color.mjs';
 import { hasGradient, gradientArgs, colorsIn, splitTopLevel, parseShadowLayer, splitWords, lengthPx, varRefs } from '../css.mjs';
 import { colorUtility, isGradientUtility, borderWidthUtility, radiusUtility, animateUtility, transformUtility, sizePx, arbitrary, paletteHex, NEUTRAL_FAMILIES, isStateVariant } from '../tailwind.mjs';
-import { cssRules, keyframesOf, classGroups, elTokens, isCta, isSectionLevel, copySegments, hasAncestor, cssImportsOf } from '../model.mjs';
-import { attr, attrValue, ancestors } from '../markup.mjs';
+import { cssRules, keyframesOf, classGroups, elTokens, isCta, isSectionLevel, copySegments, hasAncestor } from '../model.mjs';
+import { attr, attrValue } from '../markup.mjs';
 import { cieLchChroma, inIndigoVioletBand, isChromatic } from '../colors.mjs';
 import { tellParams, faceOnList, normaliseFamily } from '../data.mjs';
 

@@ -6,7 +6,7 @@
 //            browser), zoom locks (TYP-19; axe meta-viewport decides under A11Y-01), positive tabindex (2.4.3),
 //            clickable non-interactive elements (2.1.1), images without alt (1.1.1), paste blocked in other fields
 //            (CMP-17), missing IME composition guard on Enter handlers of text inputs (I18N-14, TOOL-20).
-import { cssRules, classGroups, elTokens, hasAncestor } from '../model.mjs';
+import { cssRules, classGroups, elTokens } from '../model.mjs';
 import { handlers, attr, attrValue } from '../markup.mjs';
 import { resolveHandler, listenerCalls, isGlobalTarget, matchBracket, splitArgs } from '../handlers.mjs';
 import { splitTopLevel } from '../css.mjs';

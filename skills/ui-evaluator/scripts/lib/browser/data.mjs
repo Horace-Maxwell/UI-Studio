@@ -42,11 +42,6 @@ export function tellParams(id, defaults = {}) {
   return { ...defaults, ...p };
 }
 
-export function tellClass(id) {
-  const tells = loadData('tells', { tells: {} }).tells || {};
-  return tells[id]?.class || null;
-}
-
 function compile(entry) {
   if (typeof entry === 'string') return { text: entry, re: new RegExp(entry, 'iu') };
   if (Array.isArray(entry)) return { text: entry[0], re: new RegExp(entry[0], entry[1] || 'iu') };

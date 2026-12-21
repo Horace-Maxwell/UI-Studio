@@ -79,12 +79,6 @@ export function productFacts(text) {
   return { facts, absences };
 }
 
-export function productTargetLevel(text) {
-  const s = productSections(text).get('target assurance level');
-  const m = s && stripComments(s.content).match(/\bL([1-4])\b/);
-  return m ? `L${m[1]}` : null;
-}
-
 export function productLocales(text) {
   const s = productSections(text).get('platforms and locales');
   if (!s) return [];

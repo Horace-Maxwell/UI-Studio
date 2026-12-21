@@ -33,19 +33,6 @@ test('deterministic findings: identity is rule × route, independent of instance
   assert.equal(C.fingerprint(tool(['a', 'b', 'c'])), C.fingerprint(tool(['a'])));
 });
 
-test('suggested severity is monotone and respects the impact anchors', () => {
-  assert.equal(C.suggestedSeverity({ frequency: 3, impact: 0, persistence: 2 }), 1);
-  assert.equal(C.suggestedSeverity({ frequency: 0, impact: 3, persistence: 0 }), 3);
-  assert.equal(C.suggestedSeverity({ frequency: 3, impact: 3, persistence: 2 }), 4);
-  for (let f = 0; f <= 3; f += 1) {
-    for (let i = 0; i < 3; i += 1) {
-      for (let p = 0; p <= 2; p += 1) {
-        assert.ok(C.suggestedSeverity({ frequency: f, impact: i + 1, persistence: p }) >= C.suggestedSeverity({ frequency: f, impact: i, persistence: p }));
-      }
-    }
-  }
-});
-
 test('priority thresholds, peripheral cap and the G1/G2 floor that wins over it', () => {
   assert.equal(C.priorityFromMean(3.5), 'P0');
   assert.equal(C.priorityFromMean(3.49), 'P1');

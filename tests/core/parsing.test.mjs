@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseCsv, hasHeader, toObjects, stringifyCsv } from '../../skills/ui-evaluator/scripts/lib/util/csv.mjs';
+import { parseCsv, hasHeader, toObjects } from '../../skills/ui-evaluator/scripts/lib/util/csv.mjs';
 import { parseYaml, splitFrontMatter } from '../../skills/ui-evaluator/scripts/lib/util/yaml.mjs';
 import { placeholders, sections } from '../../skills/ui-evaluator/scripts/lib/util/markdown.mjs';
 import { validate, loadSchema } from '../../skills/ui-evaluator/scripts/lib/schema.mjs';
@@ -21,7 +21,6 @@ test('CSV: quotes, embedded commas and newlines, CRLF, BOM, semicolons', () => {
   const { header, records } = toObjects([['Task ID', 'SEQ'], ['T1', '6']]);
   assert.deepEqual(header, ['task_id', 'seq']);
   assert.equal(records[0].seq, '6');
-  assert.equal(stringifyCsv([['a', 'b,c', 'd"e']]), 'a,"b,c","d""e"\n');
 });
 
 test('YAML: the DESIGN.md fixture front matter parses with flow maps, lists and comments', () => {

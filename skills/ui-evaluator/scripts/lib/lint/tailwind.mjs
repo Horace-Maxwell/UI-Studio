@@ -280,7 +280,3 @@ export function sizePx(base) {
 export function isStateVariant(v) {
   return /^(?:hover|focus|focus-visible|focus-within|active|visited|target|checked|selected|disabled|open|enabled|group-[\w-]+(?:\/[\w-]+)?|peer-[\w-]+(?:\/[\w-]+)?|data-.+|aria-.+|has-.+|in-.+|not-.+|group-.+|peer-.+|\[.+\])$/.test(v);
 }
-
-export function hasVariant(variants, re) {
-  return variants.some((v) => re.test(v));
-}

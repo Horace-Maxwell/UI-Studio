@@ -112,10 +112,19 @@ export class BrowserSession {
   }
 
   /**
-   * Open a page state. Never throws for load or recipe failures: they are recorded on the result.
+   * Open a page state: load it, let it settle, run its recipe. Never throws for load or recipe failures: they are
+   * recorded on the result.
    * @returns {Promise<object>} pg { ps, page, context, load, recipe, ok, console, pageErrors, failedRequests, badResponses, close() }
    */
-  async open(ps, { freezeClock = false, settle = true, initScripts = [], recipe = true, scroll = true, bare = false, storageState } = {}) {
+  async open(ps, options = {}) {
+    return (await this.prepare(ps, options))();
+  }
+
+  /**
+   * The part of open() that can run early: load and settle. Resolves to finish(), which runs the recipe and returns the
+   * page state. A recipe may show something brief (a toast, an open menu), so it waits until the page is checked.
+   */
+  async prepare(ps, { freezeClock = false, settle = true, initScripts = [], recipe = true, scroll = true, bare = false, storageState } = {}) {
     this.opened += 1;
     const context = await newGuardedContext(
       this.browser,
@@ -197,26 +206,35 @@ export class BrowserSession {
         await mark('settle');
         pg.settle = await settlePage(page, { scroll }).catch((err) => ({ error: err.message }));
       }
-      const actions = (recipe && ps.stateCfg && ps.stateCfg.actions) || [];
-      if (actions.length) {
-        await mark('recipe');
-        pg.recipe = await runActions(page, actions, { baseUrl: this.baseUrl, allowRemote: this.allowRemote, timeout: this.actionTimeout });
-        await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
-        await page.waitForTimeout(150);
-        const wall = authWallFor(url, page.url());
-        if (wall) this.noteAuthWall(pg, wall);
-      }
-      await ensureHelpers(page).catch(() => {});
     }
-    await mark('check');
-    pg.ok = !!pg.load.ok && (!pg.recipe || pg.recipe.ok);
-    pg.error = !pg.load.ok ? `could not load ${pg.load.url}: ${pg.load.error}` : pg.recipe && !pg.recipe.ok ? `state recipe "${ps.state}" failed: ${pg.recipe.error}` : null;
     pg.close = async () => {
       if (pg.closed) return;
       pg.closed = true;
       await context.close().catch(() => {});
     };
-    return pg;
+    const finish = async () => {
+      if (pg.load.ok) await this.runRecipe(pg, { recipe, mark, url });
+      await mark('check');
+      pg.ok = !!pg.load.ok && (!pg.recipe || pg.recipe.ok);
+      pg.error = !pg.load.ok ? `could not load ${pg.load.url}: ${pg.load.error}` : pg.recipe && !pg.recipe.ok ? `state recipe "${ps.state}" failed: ${pg.recipe.error}` : null;
+      return pg;
+    };
+    finish.close = pg.close;
+    return finish;
+  }
+
+  async runRecipe(pg, { recipe, mark, url }) {
+    const { ps, page } = pg;
+    const actions = (recipe && ps.stateCfg && ps.stateCfg.actions) || [];
+    if (actions.length) {
+      await mark('recipe');
+      pg.recipe = await runActions(page, actions, { baseUrl: this.baseUrl, allowRemote: this.allowRemote, timeout: this.actionTimeout });
+      await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
+      await page.waitForTimeout(150);
+      const wall = authWallFor(url, page.url());
+      if (wall) this.noteAuthWall(pg, wall);
+    }
+    await ensureHelpers(page).catch(() => {});
   }
 
   /** Put a shared page back in its resting state between consumers. */
@@ -233,14 +251,21 @@ export class BrowserSession {
   }
 }
 
+const PAGES_AHEAD = 2;
+const hasRecipe = (spec) => !!spec.stateCfg?.actions?.length;
+
 /**
  * Lockstep scheduler: checks iterate `ctx.pages(specs)`; each page state is loaded once and handed to every check
  * that asked for it, one check at a time (read-only checks first). A check that declares `mutates` gets the page
- * last, and any later mutating check gets a fresh load.
+ * last, and any later mutating check gets a fresh load. Loading a page is mostly waiting (network idle, scroll, fonts),
+ * so the next PAGES_AHEAD states load while the current one is checked; the checks still run one at a time, in order.
+ * Nothing loads past a state that has a recipe until the recipe has run: it may change what the app's server returns.
  */
 export class PageScheduler {
-  constructor(session, { onLoaded = null, onFailed = null } = {}) {
+  constructor(session, { onLoaded = null, onFailed = null, ahead = PAGES_AHEAD } = {}) {
     this.session = session;
+    this.ahead = ahead;
+    this.loading = new Map();
     this.onLoaded = onLoaded;
     this.onFailed = onFailed;
     this.clients = [];
@@ -317,11 +342,49 @@ export class PageScheduler {
     }
   }
 
+  /** Open a page state and take its shared evidence; a load already started ahead is taken over. */
+  async load(key) {
+    const early = this.loading.get(key);
+    this.loading.delete(key);
+    const finish = await (early || this.session.prepare(this.specs.get(key)));
+    const pg = await finish();
+    const hook = pg.ok ? this.onLoaded : this.onFailed;
+    if (hook) await hook(pg).catch(() => {});
+    return pg;
+  }
+
+  loadAhead(current, live) {
+    if (hasRecipe(this.specs.get(current)) || [...this.loading.keys()].some((k) => hasRecipe(this.specs.get(k)))) return;
+    for (const key of this.order) {
+      if (this.loading.size >= this.ahead) return;
+      if (key === current || this.loading.has(key) || !live.some((c) => c.remaining.includes(key))) continue;
+      const p = this.session.prepare(this.specs.get(key));
+      p.catch(() => {}); // reported by load(), when a check asks for the page
+      this.loading.set(key, p);
+      if (hasRecipe(this.specs.get(key))) return;
+    }
+  }
+
+  /** Close pages loaded ahead that no check asked for in the end (it stopped early or failed). */
+  async closeUnused() {
+    const left = [...this.loading.values()];
+    this.loading.clear();
+    await Promise.all(left.map((p) => p.then((finish) => finish.close(), () => {})));
+  }
+
   /**
    * Drive all clients until every one is done.
    * @param {Map<object, Promise<any>>} runs client → its running promise
    */
   async drive(runs) {
+    try {
+      await this.driveAll(runs);
+    } finally {
+      await this.closeUnused();
+    }
+  }
+
+  async driveAll(runs) {
     for (const [c, p] of runs) {
       c.donePromise = p.then(
         () => {
@@ -351,18 +414,17 @@ export class PageScheduler {
         continue;
       }
       const key = this.order.find((k) => live.some((c) => c.remaining.includes(k)));
-      const spec = this.specs.get(key);
       const consumers = live.filter((c) => c.remaining.includes(key)).sort((a, b) => Number(a.mutates) - Number(b.mutates));
       let pg = null;
       let dirty = true;
+      const first = this.load(key);
+      this.loadAhead(key, live);
       for (const c of consumers) {
         c.remaining = c.remaining.filter((k) => k !== key);
         if (dirty) {
           if (pg) await pg.close();
-          pg = await this.session.open(spec);
+          pg = await (pg ? this.load(key) : first);
           dirty = false;
-          if (pg.ok && this.onLoaded) await this.onLoaded(pg).catch(() => {});
-          if (!pg.ok && this.onFailed) await this.onFailed(pg).catch(() => {});
         }
         if (!pg.ok && !c.includeFailed) {
           c.skipped.push({ key, reason: pg.error });

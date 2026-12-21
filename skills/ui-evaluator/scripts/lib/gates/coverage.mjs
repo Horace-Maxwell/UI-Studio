@@ -1,5 +1,4 @@
 // WCAG 2.2 A/AA coverage matrix (A11Y-20): how each success criterion was covered, and its state.
-import { primaryCriterion } from '../findings/core.mjs';
 
 const CHECK_FOR = {
   // Engine and scripted checks that can settle (part of) a success criterion.
@@ -44,8 +43,4 @@ export function buildCoverage(I, wcag) {
   const counts = {};
   for (const c of Object.values(criteria)) counts[`${c.coverage}:${c.state}`] = (counts[`${c.coverage}:${c.state}`] || 0) + 1;
   return { schema: 'coverage', total: Object.keys(criteria).length, counts, criteria, note: 'Coverage method per success criterion and its state. Automation covers a minority of WCAG; needs-human items are completed by a person at L3. Never read this as a conformance claim.' };
-}
-
-export function primaryOf(f) {
-  return primaryCriterion(f).id;
 }

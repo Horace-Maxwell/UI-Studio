@@ -1,5 +1,5 @@
 // Colour tests used by the tell rules. Built on lib/util/color.mjs only (zero-dependency lint layer).
-import { parseColor, toOklch, rgbToHsl, deltaEOK } from '../util/color.mjs';
+import { parseColor, toOklch, rgbToHsl } from '../util/color.mjs';
 
 const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 
@@ -48,10 +48,6 @@ export const CHROMATIC_OKLCH = 0.05;
 export function isChromatic(c, min = CHROMATIC_OKLCH) {
   if (!c) return false;
   return toOklch(c).c >= min;
-}
-
-export function sameColor(a, b) {
-  return deltaEOK(a, b) < 0.02;
 }
 
 export { parseColor };

@@ -115,6 +115,15 @@ class CheckContext {
     const self = this;
     const queue = [...specs];
     let current = null;
+    // One page loads while the check works on the one before it. A timed check never shares the browser with a load.
+    let next = null;
+    const open = (spec) => ({ spec, ready: self.session.prepare(spec, self.mod.openOptions || {}) });
+    const take = async () => {
+      const { spec, ready } = next || open(queue.shift());
+      next = !self.mod.timed && !self.mod.writes && queue.length ? open(queue.shift()) : null;
+      next?.ready.catch(() => {}); // reported when the check takes the page
+      return self.reached(spec, await (await ready)());
+    };
     return {
       [Symbol.asyncIterator]() {
         return this;
@@ -122,9 +131,8 @@ class CheckContext {
       async next() {
         if (current) await current.close();
         current = null;
-        while (queue.length) {
-          const spec = queue.shift();
-          const pg = await self.openPage(spec, self.mod.openOptions || {});
+        while (next || queue.length) {
+          const pg = await take();
           if (!pg.ok && !self.mod.includeFailed) {
             await pg.close();
             continue;
@@ -137,6 +145,10 @@ class CheckContext {
       async return() {
         if (current) await current.close();
         current = null;
+        const early = next;
+        next = null;
+        queue.length = 0;
+        await early?.ready.then((finish) => finish.close(), () => {});
         return { done: true, value: undefined };
       },
     };
@@ -150,7 +162,11 @@ class CheckContext {
   /** Open a page state outside the shared pool (standalone work). Failures are recorded for coverage. */
   async openPage(spec, opts = {}) {
     this.requested.add(spec.key);
-    const pg = await this.session.open(spec, opts);
+    return this.reached(spec, await this.session.open(spec, opts));
+  }
+
+  /** Record that this check got the page (or could not). */
+  reached(spec, pg) {
     if (pg.ok) {
       this.served.add(spec.key);
       this.covered(spec);
@@ -290,6 +306,8 @@ export class AuditRunner {
         runs.set(ctx.client, this.execute(ctx));
       }
       if (runs.size) await this.scheduler.drive(runs);
+      const at = new Map(this.scheduler.order.map((k, i) => [k, i]));
+      this.stills = this.stills.sort((a, b) => at.get(a.key) - at.get(b.key)).map(({ key, ...still }) => still);
       await Promise.all(runs.values());
       // Phase 2: checks that drive their own pages. Each opens its own contexts, so the untimed ones share the browser
       // in parallel; checks that measure timing (response feedback, vitals) then run alone so contention cannot skew
@@ -322,7 +340,7 @@ export class AuditRunner {
       const file = path.join(this.evidenceDir, rel);
       ensureDir(path.dirname(file));
       fs.writeFileSync(file, still.buffer);
-      this.stills.push({ kind: 'audit', file: path.relative(this.runDir, file).split(path.sep).join('/'), route: ps.route, state: ps.state, width: ps.width, theme: ps.theme, preference: ps.preference, valid: still.valid, reasons: still.reasons });
+      this.stills.push({ key: ps.key, kind: 'audit', file: path.relative(this.runDir, file).split(path.sep).join('/'), route: ps.route, state: ps.state, width: ps.width, theme: ps.theme, preference: ps.preference, valid: still.valid, reasons: still.reasons });
       if (!still.valid) {
         pg.ok = false;
         pg.error = `invalid capture (never evaluated): ${still.reasons.join('; ')}`;

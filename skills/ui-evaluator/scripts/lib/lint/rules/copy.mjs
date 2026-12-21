@@ -257,10 +257,6 @@ function slp13(doc, ctx, report) {
 const CJK_CHARS = /[　-〿぀-ヿ㐀-鿿가-힯＀-￯]/g;
 const CJK_CHAR = /[　-〿぀-ヿ㐀-鿿가-힯＀-￯]/;
 
-/**
- * Em dashes in Latin-script text: the Chinese 破折号 —— is standard punctuation, and a single dash between Han
- * characters (正—反—合, 函数—论元) is a CJK connector; neither is counted.
- */
 /** A string that reads as the title of a work: at least four words, most of the longer ones capitalised, no full stop. */
 function isTitle(text) {
   const t = String(text).trim();
@@ -280,6 +276,10 @@ function titleCaseRun(text, index, match) {
   return (!sentenceStart && cap(before?.[1])) || cap(after?.[1]);
 }
 
+/**
+ * Em dashes in Latin-script text: the Chinese 破折号 —— is standard punctuation, and a single dash between Han
+ * characters (正—反—合, 函数—论元) is a CJK connector; neither is counted.
+ */
 export function latinDashes(text) {
   const t = String(text).replace(/——/g, '  ');
   let n = 0;
@@ -324,6 +324,7 @@ function slp14(doc, ctx, report) {
   const hero = wordList('en', 'generic_hero_phrases');
   const seen = new Set();
   for (const seg of segs) {
+    let title = null;
     for (const [list, kind] of [[buzz, 'buzzword'], [theatre, 'theatre phrase'], [hero, 'generic hero line']]) {
       for (const h of matchAll(list, seg.text)) {
         if (kind === 'buzzword' && domainUse(ctx, h.entry, seg.text, h.index, h.match)) continue;
@@ -332,7 +333,7 @@ function slp14(doc, ctx, report) {
         // (robust estimators, statistical leverage, streamlines) are read as technical vocabulary in articles.
         if (kind === 'buzzword' && seg.content && (titleCaseRun(seg.text, h.index, h.match) || h.entry.technical)) continue;
         // A string that is itself a title in Title Case ("Doubly Robust Off-policy Value Evaluation") names a work.
-        if (kind === 'buzzword' && isTitle(seg.text) && seg.text.length > h.match.length + 12) continue;
+        if (kind === 'buzzword' && (title ??= isTitle(seg.text)) && seg.text.length > h.match.length + 12) continue;
         // "Welcome to …" is an empty hero line; the same words in an onboarding message or a footer are not.
         if (kind === 'generic hero line' && /^\s*welcome to/i.test(h.match) && !inHero(seg.el, seg)) continue;
         const key = `${seg.line}:${h.entry.text}`;

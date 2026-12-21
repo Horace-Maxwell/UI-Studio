@@ -36,11 +36,6 @@ export function cssImportsOf(doc) {
   return memo(doc, 'imports', () => doc.sheets.flatMap((s) => s.sheet.imports));
 }
 
-/** All declarations with their rule (and @apply expanded to class tokens elsewhere). */
-export function allDecls(doc) {
-  return memo(doc, 'decls', () => cssRules(doc).flatMap((r) => r.decls.map((d) => ({ ...d, rule: r }))));
-}
-
 /** Parsed class tokens: [{ value, offset, el, owner, variants, base, important }]. */
 export function classTokens(doc) {
   return memo(doc, 'classTokens', () => {
@@ -249,20 +244,6 @@ export function labelOf(doc, el) {
   if (own) return own;
   const v = attrValue(el, 'aria-label') ?? attrValue(el, 'value') ?? attrValue(el, 'title');
   return typeof v === 'string' ? v : '';
-}
-
-/** One trimmed source line around an offset, for snippets. */
-export function snippetAt(doc, offset, max = 160) {
-  const t = doc.text;
-  let a = t.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
-  let b = t.indexOf('\n', offset);
-  if (b < 0) b = t.length;
-  let line = t.slice(a, b).trim();
-  if (line.length > max) {
-    const rel = Math.max(0, offset - a - Math.floor(max / 3));
-    line = `${rel > 0 ? '…' : ''}${t.slice(a + rel, Math.min(b, a + rel + max)).trim()}…`;
-  }
-  return line;
 }
 
 export { attr, attrValue, ancestors, elementText };

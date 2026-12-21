@@ -270,8 +270,8 @@ export async function run(args, ctx) {
       const inRun = new Set(doc.findings.map((f) => f.id));
       const regOnly = reg.findings.filter((f) => ratedIds.has(f.id) && !inRun.has(f.id));
       const { rated } = applyRatings([...doc.findings, ...regOnly], decoded, { iteration });
-      // The register's copy takes the new severity, and a finding re-rated after a feedback link is no longer waiting
-      // for it (EMP-03; the flag used to stay set for good).
+      // The register's copy takes the new severity, and a finding re-rated after a feedback link stops waiting
+      // for it (EMP-03).
       let cleared = 0;
       for (const rf of reg.findings) {
         if (!ratedIds.has(rf.id)) continue;

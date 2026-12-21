@@ -69,12 +69,3 @@ export function toObjects(rows) {
   const records = rows.slice(1).map((r) => Object.fromEntries(header.map((h, i) => [h, (r[i] ?? '').trim()])));
   return { header, records };
 }
-
-export const csvCell = (v) => {
-  const s = String(v ?? '');
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-
-export function stringifyCsv(rows) {
-  return `${rows.map((r) => r.map(csvCell).join(',')).join('\n')}\n`;
-}

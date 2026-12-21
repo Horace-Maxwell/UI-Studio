@@ -176,6 +176,19 @@ export function makeHit(raw, version) {
   return hit;
 }
 
+const snippets = new WeakMap();
+/** The source line at an offset, kept per line: a minified file has every hit on one very long line. */
+function lineSnippet(doc, offset) {
+  const start = doc.text.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+  if (!snippets.has(doc)) snippets.set(doc, new Map());
+  const lines = snippets.get(doc);
+  if (!lines.has(start)) {
+    const end = doc.text.indexOf('\n', offset);
+    lines.set(start, doc.text.slice(start, end < 0 ? doc.text.length : end).trim().slice(0, 200));
+  }
+  return lines.get(start);
+}
+
 /**
  * Lint a set of files.
  * @param {{ root:string, files:{abs:string, rel:string}[], fonts?:{abs:string, rel:string}[], project:object, rules?:string[]|null,
@@ -202,10 +215,7 @@ export function lint(opts) {
     }
     let snippet = info.snippet;
     if (snippet === undefined && doc.text && offset !== null && offset !== undefined) {
-      const a = doc.text.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
-      let b = doc.text.indexOf('\n', offset);
-      if (b < 0) b = doc.text.length;
-      snippet = doc.text.slice(a, b).trim().slice(0, 200);
+      snippet = lineSnippet(doc, offset);
     }
     raws.push({ id, file: doc.rel, line, col, offset, snippet: snippet || '', ...info });
   };
